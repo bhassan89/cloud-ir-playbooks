@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cloudir"
+version = "0.1.0"
+description = "AWS incident response containment toolkit with a hash-chained action log"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = ["boto3>=1.34"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6", "moto[ec2,iam,s3]>=5.0"]
+
+[project.scripts]
+cloudir = "cloudir.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
