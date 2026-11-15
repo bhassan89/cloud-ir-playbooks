@@ -80,6 +80,11 @@ def ensure_quarantine_sg(ctx: Context, vpc_id: str, name: str) -> str:
     ec2 = ctx.client("ec2")
     sg = find_quarantine_sg(ctx, vpc_id, name)
     if sg:
+        if sg.get("IpPermissions"):
+            raise CloudIRError(
+                f"quarantine group {sg['GroupId']} ({name}) has inbound rules; "
+                "remove them or pass a different --quarantine-sg-name"
+            )
         if sg.get("IpPermissionsEgress"):
             ctx.change(
                 "ec2:RevokeSecurityGroupEgress",

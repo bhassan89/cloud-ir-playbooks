@@ -82,6 +82,26 @@ def test_reuses_existing_quarantine_group(make_ctx, ec2, instance):
     assert len(sgs) == 1
 
 
+def test_refuses_quarantine_group_with_inbound_rules(make_ctx, ec2, instance):
+    vpc = ec2.describe_vpcs()["Vpcs"][0]["VpcId"]
+    sg = ec2.create_security_group(GroupName="cloudir-quarantine", Description="q", VpcId=vpc)
+    ec2.authorize_security_group_ingress(
+        GroupId=sg["GroupId"],
+        IpPermissions=[
+            {
+                "IpProtocol": "tcp",
+                "FromPort": 22,
+                "ToPort": 22,
+                "IpRanges": [{"CidrIp": "10.0.0.0/8"}],
+            }
+        ],
+    )
+    before = groups_of(ec2, instance)
+    with pytest.raises(CloudIRError, match="inbound rules"):
+        isolate_instance(make_ctx(execute=True), instance)
+    assert groups_of(ec2, instance) == before
+
+
 def test_termination_protection_already_on(make_ctx, ec2, instance, log_path):
     ec2.modify_instance_attribute(InstanceId=instance, DisableApiTermination={"Value": True})
     ctx = make_ctx(execute=True)
