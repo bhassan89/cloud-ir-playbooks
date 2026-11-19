@@ -17,6 +17,7 @@ from .ec2 import (
     DEFAULT_QUARANTINE_NAME,
     CloudIRError,
     isolate_instance,
+    snapshot_volumes,
 )
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_LOG_BROKEN = 0, 1, 2, 3
@@ -66,6 +67,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--deregister-targets", action="store_true", help="remove from ELBv2 target groups"
     )
+    _common(p)
+
+    p = sub.add_parser("snapshot-volumes", help="snapshot every attached EBS volume")
+    p.add_argument("instance_id")
+    p.add_argument("--kms-key-id", help="also copy each snapshot, encrypted with this key")
+    p.add_argument("--copy-region", help="region for the encrypted copy (default: same)")
+    p.add_argument("--wait", action="store_true", help="wait for snapshots to complete")
     _common(p)
 
     p = sub.add_parser("log", help="inspect the action log")
@@ -156,6 +164,14 @@ def main(
                 quarantine_name=args.quarantine_sg_name,
                 detach_asg=args.detach_asg,
                 deregister_targets=args.deregister_targets,
+            )
+        elif args.cmd == "snapshot-volumes":
+            snapshot_volumes(
+                ctx,
+                args.instance_id,
+                kms_key_id=args.kms_key_id,
+                copy_region=args.copy_region,
+                wait=args.wait,
             )
     except CloudIRError as exc:
         print(f"cloudir: {exc}", file=err)

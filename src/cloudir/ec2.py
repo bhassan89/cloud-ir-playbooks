@@ -269,3 +269,144 @@ def isolate_instance(
         "  note     security group changes do not drop tracked connections that are already "
         "open; see README"
     )
+
+
+def _existing_snapshot(ec2: Any, incident: str, tag: str, value: str) -> str | None:
+    resp = ec2.describe_snapshots(
+        OwnerIds=["self"],
+        Filters=[
+            {"Name": f"tag:{TAG_INCIDENT}", "Values": [incident]},
+            {"Name": f"tag:{tag}", "Values": [value]},
+        ],
+    )
+    for snap in resp.get("Snapshots", []):
+        if snap.get("State") != "error":
+            return snap["SnapshotId"]
+    return None
+
+
+def snapshot_volumes(
+    ctx: Context,
+    instance_id: str,
+    kms_key_id: str | None = None,
+    copy_region: str | None = None,
+    wait: bool = False,
+) -> list[str]:
+    ec2 = ctx.client("ec2")
+    inst = describe_instance(ctx, instance_id)
+    volumes = [
+        (bdm["DeviceName"], bdm["Ebs"]["VolumeId"])
+        for bdm in inst.get("BlockDeviceMappings", [])
+        if "Ebs" in bdm
+    ]
+    if not volumes:
+        ctx.say(f"{instance_id} has no EBS volumes attached")
+        return []
+    vol_info = {
+        v["VolumeId"]: v
+        for v in ec2.describe_volumes(VolumeIds=[v for _, v in volumes]).get("Volumes", [])
+    }
+    ctx.observe(
+        "ec2:DescribeVolumes",
+        instance_id,
+        {
+            vid: {
+                "device": dev,
+                "size": vol_info.get(vid, {}).get("Size"),
+                "encrypted": vol_info.get(vid, {}).get("Encrypted"),
+                "kms_key": vol_info.get(vid, {}).get("KmsKeyId"),
+            }
+            for dev, vid in volumes
+        },
+        detail="volumes attached at snapshot time",
+    )
+    ctx.say(f"{instance_id}: {len(volumes)} volume(s)")
+
+    snapshots: list[str] = []
+    for device, volume_id in volumes:
+        existing = _existing_snapshot(ec2, ctx.incident, "cloudir:volume", volume_id)
+        if existing:
+            ctx.skip("ec2:CreateSnapshot", volume_id, f"already snapshotted as {existing}")
+            snapshots.append(existing)
+            continue
+        tags = [
+            {"Key": TAG_INCIDENT, "Value": ctx.incident},
+            {"Key": "cloudir:instance", "Value": instance_id},
+            {"Key": "cloudir:volume", "Value": volume_id},
+            {"Key": "cloudir:device", "Value": device},
+            {"Key": "Name", "Value": f"{ctx.incident} {instance_id} {device}"},
+        ]
+
+        def create(volume_id: str = volume_id, device: str = device, tags: list = tags) -> str:
+            snap = ec2.create_snapshot(
+                VolumeId=volume_id,
+                Description=f"cloudir {ctx.incident}: {instance_id} {device}",
+                TagSpecifications=[{"ResourceType": "snapshot", "Tags": tags}],
+            )
+            return snap["SnapshotId"]
+
+        snap_id = ctx.change(
+            "ec2:CreateSnapshot",
+            volume_id,
+            before={"instance": instance_id, "device": device},
+            after={"tags": {t["Key"]: t["Value"] for t in tags}},
+            fn=create,
+            detail=f"{device}",
+        )
+        if snap_id:
+            ctx.record("ec2:CreateSnapshot", volume_id, "created", after={"snapshot": snap_id})
+            snapshots.append(snap_id)
+
+    if wait or kms_key_id:
+        real = [s for s in snapshots if s.startswith("snap-")]
+        if real and ctx.execute:
+            ctx.say(f"  waiting  for {len(real)} snapshot(s) to complete")
+            ec2.get_waiter("snapshot_completed").wait(
+                SnapshotIds=real, WaiterConfig={"Delay": 15, "MaxAttempts": 240}
+            )
+
+    if kms_key_id:
+        source_region = ctx.session.region_name
+        dest = ctx.client("ec2", region=copy_region) if copy_region else ec2
+        sources = snapshots if ctx.execute else [f"<new snapshot of {v}>" for _, v in volumes]
+        for src in sources:
+            existing = (
+                _existing_snapshot(dest, ctx.incident, "cloudir:source-snapshot", src)
+                if src.startswith("snap-")
+                else None
+            )
+            if existing:
+                ctx.skip("ec2:CopySnapshot", src, f"already copied as {existing}")
+                continue
+
+            def copy(src: str = src) -> str:
+                resp = dest.copy_snapshot(
+                    SourceSnapshotId=src,
+                    SourceRegion=source_region,
+                    Encrypted=True,
+                    KmsKeyId=kms_key_id,
+                    Description=f"cloudir {ctx.incident}: copy of {src}",
+                    TagSpecifications=[
+                        {
+                            "ResourceType": "snapshot",
+                            "Tags": [
+                                {"Key": TAG_INCIDENT, "Value": ctx.incident},
+                                {"Key": "cloudir:source-snapshot", "Value": src},
+                            ],
+                        }
+                    ],
+                )
+                return resp["SnapshotId"]
+
+            copy_id = ctx.change(
+                "ec2:CopySnapshot",
+                src,
+                before={"source_region": source_region},
+                after={"kms_key": kms_key_id, "region": copy_region or source_region},
+                fn=copy,
+                detail=f"re-encrypt with {kms_key_id}",
+            )
+            if copy_id:
+                ctx.record("ec2:CopySnapshot", src, "created", after={"snapshot": copy_id})
+                snapshots.append(copy_id)
+    return snapshots
