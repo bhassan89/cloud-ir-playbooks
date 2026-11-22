@@ -6,6 +6,7 @@ import argparse
 import os
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any, TextIO
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -16,6 +17,7 @@ from .context import Context
 from .ec2 import (
     DEFAULT_QUARANTINE_NAME,
     CloudIRError,
+    capture_metadata,
     isolate_instance,
     snapshot_volumes,
 )
@@ -75,6 +77,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--copy-region", help="region for the encrypted copy (default: same)")
     p.add_argument("--wait", action="store_true", help="wait for snapshots to complete")
     _common(p)
+
+    p = sub.add_parser(
+        "capture-metadata", help="save instance state, console output, IMDS settings"
+    )
+    p.add_argument("instance_id")
+    p.add_argument("--out", help="directory (default evidence/<incident>/<instance>)")
+    _common(p, mutating=False)
 
     p = sub.add_parser("log", help="inspect the action log")
     lsub = p.add_subparsers(dest="log_cmd", required=True)
@@ -173,6 +182,10 @@ def main(
                 copy_region=args.copy_region,
                 wait=args.wait,
             )
+        elif args.cmd == "capture-metadata":
+            dest = args.out or str(Path("evidence") / args.incident / args.instance_id)
+            capture_metadata(ctx, args.instance_id, dest)
+            return EXIT_OK
     except CloudIRError as exc:
         print(f"cloudir: {exc}", file=err)
         return EXIT_ERROR

@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
+from pathlib import Path
 from typing import Any
+
+from botocore.exceptions import ClientError
 
 from .context import Context
 
@@ -410,3 +416,64 @@ def snapshot_volumes(
                 ctx.record("ec2:CopySnapshot", src, "created", after={"snapshot": copy_id})
                 snapshots.append(copy_id)
     return snapshots
+
+
+def _write(path: Path, data: bytes) -> str:
+    path.write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+def _json(obj: Any) -> bytes:
+    return (json.dumps(obj, indent=2, sort_keys=True, default=str) + "\n").encode()
+
+
+def capture_metadata(ctx: Context, instance_id: str, out_dir: str | Path) -> dict[str, str]:
+    """Write instance state to out_dir with a sha256 manifest. Read-only against AWS."""
+    ec2 = ctx.client("ec2")
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    inst = describe_instance(ctx, instance_id)
+    files: dict[str, str] = {}
+
+    files["instance.json"] = _write(out / "instance.json", _json(inst))
+    files["metadata-options.json"] = _write(
+        out / "metadata-options.json", _json(inst.get("MetadataOptions", {}))
+    )
+
+    try:
+        console = ec2.get_console_output(InstanceId=instance_id, Latest=True)
+    except ClientError:
+        console = ec2.get_console_output(InstanceId=instance_id)
+    raw = console.get("Output") or ""
+    try:
+        text = base64.b64decode(raw, validate=True)
+    except ValueError:
+        text = raw.encode()
+    files["console-output.txt"] = _write(out / "console-output.txt", text)
+
+    user_data = ec2.describe_instance_attribute(InstanceId=instance_id, Attribute="userData")
+    ud = user_data.get("UserData", {}).get("Value")
+    files["user-data.txt"] = _write(out / "user-data.txt", base64.b64decode(ud) if ud else b"")
+
+    sg_ids = sorted({g["GroupId"] for g in inst.get("SecurityGroups", [])})
+    sgs = ec2.describe_security_groups(GroupIds=sg_ids)["SecurityGroups"] if sg_ids else []
+    files["security-groups.json"] = _write(out / "security-groups.json", _json(sgs))
+
+    vol_ids = [b["Ebs"]["VolumeId"] for b in inst.get("BlockDeviceMappings", []) if "Ebs" in b]
+    vols = ec2.describe_volumes(VolumeIds=vol_ids)["Volumes"] if vol_ids else []
+    files["volumes.json"] = _write(out / "volumes.json", _json(vols))
+
+    manifest = {
+        "incident": ctx.incident,
+        "instance": instance_id,
+        "captured_at": ctx.now().isoformat(),
+        "files": files,
+    }
+    (out / "manifest.json").write_bytes(_json(manifest))
+    for name, digest in files.items():
+        ctx.record(
+            "capture", instance_id, "captured", after={"file": str(out / name), "sha256": digest}
+        )
+        ctx.say(f"  wrote    {out / name}  sha256:{digest[:16]}")
+
+    return files
