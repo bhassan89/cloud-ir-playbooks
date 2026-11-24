@@ -1,7 +1,7 @@
 import hashlib
 import json
 
-from conftest import read_log
+from conftest import ami, read_log
 
 from cloudir.ec2 import capture_metadata
 
@@ -32,6 +32,39 @@ def test_writes_files_and_manifest(make_ctx, instance, tmp_path, log_path):
     captured = [r for r in read_log(log_path) if r["status"] == "captured"]
     assert len(captured) == 6
     assert {r["after"]["sha256"] for r in captured} == set(files.values())
+
+
+def test_flags_imdsv1(make_ctx, instance, tmp_path):
+    ctx = make_ctx(command="capture-metadata")
+    capture_metadata(ctx, instance, tmp_path)
+    assert "IMDSv1 is enabled" in ctx.out.getvalue()
+
+
+def test_imdsv2_only_is_not_flagged(make_ctx, ec2, tmp_path):
+    inst = ec2.run_instances(
+        ImageId=ami(ec2),
+        MinCount=1,
+        MaxCount=1,
+        MetadataOptions={"HttpTokens": "required", "HttpEndpoint": "enabled"},
+    )["Instances"][0]["InstanceId"]
+    ctx = make_ctx(command="capture-metadata")
+    capture_metadata(ctx, inst, tmp_path)
+    assert "IMDSv1" not in ctx.out.getvalue()
+
+
+def test_hints_instance_role(make_ctx, ec2, iam, tmp_path):
+    iam.create_role(RoleName="web-app", AssumeRolePolicyDocument="{}")
+    iam.create_instance_profile(InstanceProfileName="web-app")
+    iam.add_role_to_instance_profile(InstanceProfileName="web-app", RoleName="web-app")
+    inst = ec2.run_instances(
+        ImageId=ami(ec2),
+        MinCount=1,
+        MaxCount=1,
+        IamInstanceProfile={"Name": "web-app"},
+    )["Instances"][0]["InstanceId"]
+    ctx = make_ctx(command="capture-metadata")
+    capture_metadata(ctx, inst, tmp_path)
+    assert "cloudir revoke-role-sessions web-app" in ctx.out.getvalue()
 
 
 def test_capture_is_read_only(make_ctx, instance, tmp_path, calls):

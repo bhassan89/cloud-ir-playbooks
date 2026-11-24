@@ -427,6 +427,19 @@ def _json(obj: Any) -> bytes:
     return (json.dumps(obj, indent=2, sort_keys=True, default=str) + "\n").encode()
 
 
+def instance_role(ctx: Context, inst: dict[str, Any]) -> list[str]:
+    arn = inst.get("IamInstanceProfile", {}).get("Arn")
+    if not arn:
+        return []
+    name = arn.split(":instance-profile/", 1)[-1].rsplit("/", 1)[-1]
+    try:
+        prof = ctx.client("iam").get_instance_profile(InstanceProfileName=name)
+    except ClientError as exc:
+        ctx.say(f"  warning  could not read instance profile {name}: {exc}")
+        return []
+    return [r["RoleName"] for r in prof["InstanceProfile"].get("Roles", [])]
+
+
 def capture_metadata(ctx: Context, instance_id: str, out_dir: str | Path) -> dict[str, str]:
     """Write instance state to out_dir with a sha256 manifest. Read-only against AWS."""
     ec2 = ctx.client("ec2")
@@ -476,4 +489,16 @@ def capture_metadata(ctx: Context, instance_id: str, out_dir: str | Path) -> dic
         )
         ctx.say(f"  wrote    {out / name}  sha256:{digest[:16]}")
 
+    opts = inst.get("MetadataOptions", {})
+    roles = instance_role(ctx, inst)
+    if opts.get("HttpEndpoint") != "disabled" and opts.get("HttpTokens") != "required":
+        ctx.say(
+            f"  finding  IMDSv1 is enabled (HttpTokens={opts.get('HttpTokens')}); instance "
+            "credentials can be read through SSRF"
+        )
+    for role in roles:
+        ctx.say(
+            f"  hint     instance role {role}: if its credentials may have left the box, run "
+            f"cloudir revoke-role-sessions {role} after isolating"
+        )
     return files
