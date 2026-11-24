@@ -6,6 +6,7 @@ import argparse
 import os
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any, TextIO
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -16,7 +17,9 @@ from .context import Context
 from .ec2 import (
     DEFAULT_QUARANTINE_NAME,
     CloudIRError,
+    capture_metadata,
     isolate_instance,
+    snapshot_volumes,
 )
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_LOG_BROKEN = 0, 1, 2, 3
@@ -67,6 +70,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--deregister-targets", action="store_true", help="remove from ELBv2 target groups"
     )
     _common(p)
+
+    p = sub.add_parser("snapshot-volumes", help="snapshot every attached EBS volume")
+    p.add_argument("instance_id")
+    p.add_argument("--kms-key-id", help="also copy each snapshot, encrypted with this key")
+    p.add_argument("--copy-region", help="region for the encrypted copy (default: same)")
+    p.add_argument("--wait", action="store_true", help="wait for snapshots to complete")
+    _common(p)
+
+    p = sub.add_parser(
+        "capture-metadata", help="save instance state, console output, IMDS settings"
+    )
+    p.add_argument("instance_id")
+    p.add_argument("--out", help="directory (default evidence/<incident>/<instance>)")
+    _common(p, mutating=False)
 
     p = sub.add_parser("log", help="inspect the action log")
     lsub = p.add_subparsers(dest="log_cmd", required=True)
@@ -157,6 +174,18 @@ def main(
                 detach_asg=args.detach_asg,
                 deregister_targets=args.deregister_targets,
             )
+        elif args.cmd == "snapshot-volumes":
+            snapshot_volumes(
+                ctx,
+                args.instance_id,
+                kms_key_id=args.kms_key_id,
+                copy_region=args.copy_region,
+                wait=args.wait,
+            )
+        elif args.cmd == "capture-metadata":
+            dest = args.out or str(Path("evidence") / args.incident / args.instance_id)
+            capture_metadata(ctx, args.instance_id, dest)
+            return EXIT_OK
     except CloudIRError as exc:
         print(f"cloudir: {exc}", file=err)
         return EXIT_ERROR
