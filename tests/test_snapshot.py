@@ -65,6 +65,21 @@ def test_log_records_snapshot_ids(make_ctx, instance, log_path):
     assert [r["after"]["snapshot"] for r in created] == ids
 
 
+def test_kms_copy(make_ctx, ec2, session, instance):
+    key = session.client("kms").create_key(Description="ir evidence")["KeyMetadata"]["KeyId"]
+    ctx = make_ctx(command="snapshot-volumes", execute=True)
+    ids = snapshot_volumes(ctx, instance, kms_key_id=key)
+    assert len(ids) == 2
+    source, copy = ids
+    snap = ec2.describe_snapshots(SnapshotIds=[copy])["Snapshots"][0]
+    assert tags(snap)["cloudir:source-snapshot"] == source
+    assert snap["Encrypted"]
+
+    again = make_ctx(command="snapshot-volumes", execute=True)
+    snapshot_volumes(again, instance, kms_key_id=key)
+    assert again.done == 0
+
+
 def test_kms_copy_dry_run(make_ctx, ec2, instance):
     ctx = make_ctx(command="snapshot-volumes")
     snapshot_volumes(ctx, instance, kms_key_id="alias/ir-evidence")

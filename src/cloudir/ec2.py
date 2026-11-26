@@ -374,7 +374,7 @@ def snapshot_volumes(
     if kms_key_id:
         source_region = ctx.session.region_name
         dest = ctx.client("ec2", region=copy_region) if copy_region else ec2
-        sources = snapshots if ctx.execute else [f"<new snapshot of {v}>" for _, v in volumes]
+        sources = list(snapshots) if ctx.execute else [f"<new snapshot of {v}>" for _, v in volumes]
         for src in sources:
             existing = (
                 _existing_snapshot(dest, ctx.incident, "cloudir:source-snapshot", src)
