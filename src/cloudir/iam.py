@@ -160,3 +160,48 @@ def revoke_iam_key(
         ctx.say(f"  hint     {user} has a console password; reset it if the user is compromised")
     except ClientError:
         pass
+
+
+def revoke_role_sessions(ctx: Context, role_name: str, refresh: bool = False) -> None:
+    iam = ctx.client("iam")
+    try:
+        role = iam.get_role(RoleName=role_name)["Role"]
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "NoSuchEntity":
+            raise CloudIRError(f"role {role_name} not found") from exc
+        raise
+    if role.get("Path", "").startswith("/aws-service-role/"):
+        raise CloudIRError(f"{role_name} is a service-linked role; inline policies are not allowed")
+    policies = iam.list_role_policies(RoleName=role_name).get("PolicyNames", [])
+    profiles = [
+        p["InstanceProfileName"]
+        for p in iam.list_instance_profiles_for_role(RoleName=role_name).get("InstanceProfiles", [])
+    ]
+    last = role.get("RoleLastUsed", {})
+    ctx.observe(
+        "iam:GetRole",
+        role_name,
+        {
+            "arn": role["Arn"],
+            "last_used": {"date": _ts(last.get("LastUsedDate")), "region": last.get("Region")},
+            "max_session_duration": role.get("MaxSessionDuration"),
+            "inline_policies": policies,
+            "instance_profiles": profiles,
+            "trust_policy": role.get("AssumeRolePolicyDocument"),
+        },
+        detail="role state before revoke",
+    )
+    ctx.say(f"{role['Arn']}")
+    _put_deny(ctx, "Role", role_name, policies, refresh)
+
+    if last.get("LastUsedDate"):
+        ctx.say(f"  hint     last used {_ts(last['LastUsedDate'])} in {last.get('Region')}")
+    if profiles:
+        ctx.say(
+            f"  hint     used by instance profile(s) {', '.join(profiles)}: instances get fresh "
+            "credentials that pass this policy, so isolate any compromised instance first"
+        )
+    ctx.say(
+        "  hint     whoever can still assume the role gets new sessions; review the trust "
+        "policy in the log record"
+    )

@@ -21,7 +21,7 @@ from .ec2 import (
     isolate_instance,
     snapshot_volumes,
 )
-from .iam import revoke_iam_key
+from .iam import revoke_iam_key, revoke_role_sessions
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_LOG_BROKEN = 0, 1, 2, 3
 
@@ -89,6 +89,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("revoke-iam-key", help="deactivate a key and revoke its sessions")
     p.add_argument("access_key_id")
     p.add_argument("--user", help="owning user, if it cannot be looked up")
+    p.add_argument("--refresh", action="store_true", help="move an existing cutoff to now")
+    _common(p)
+
+    p = sub.add_parser("revoke-role-sessions", help="deny sessions of a role issued before now")
+    p.add_argument("role_name")
     p.add_argument("--refresh", action="store_true", help="move an existing cutoff to now")
     _common(p)
 
@@ -200,6 +205,8 @@ def main(
                 user=args.user,
                 refresh=args.refresh,
             )
+        elif args.cmd == "revoke-role-sessions":
+            revoke_role_sessions(ctx, args.role_name, refresh=args.refresh)
     except CloudIRError as exc:
         print(f"cloudir: {exc}", file=err)
         return EXIT_ERROR
