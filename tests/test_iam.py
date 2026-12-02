@@ -5,7 +5,7 @@ import pytest
 from conftest import FIXED_NOW, FIXTURES, read_log
 
 from cloudir.ec2 import CloudIRError
-from cloudir.iam import deny_before_policy, policy_name, revoke_iam_key
+from cloudir.iam import deny_before_policy, policy_name, revoke_iam_key, revoke_role_sessions
 
 POLICY = "cloudir-revoke-sessions-IR-2026-042"
 
@@ -107,3 +107,66 @@ def test_no_hints_for_clean_user(make_ctx, leaked_key):
     out = ctx.out.getvalue()
     assert "another active key" not in out
     assert "console password" not in out
+
+
+@pytest.fixture
+def role(iam):
+    trust = {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Principal": {"Service": "ec2.amazonaws.com"},
+                "Action": "sts:AssumeRole",
+            }
+        ],
+    }
+    iam.create_role(RoleName="web-app", AssumeRolePolicyDocument=json.dumps(trust))
+    iam.create_instance_profile(InstanceProfileName="web-app")
+    iam.add_role_to_instance_profile(InstanceProfileName="web-app", RoleName="web-app")
+    return "web-app"
+
+
+def test_revoke_role_dry_run(make_ctx, iam, role):
+    ctx = make_ctx(command="revoke-role-sessions")
+    revoke_role_sessions(ctx, role)
+    assert iam.list_role_policies(RoleName=role)["PolicyNames"] == []
+    assert ctx.planned == 1
+
+
+def test_revoke_role_execute(make_ctx, iam, role, log_path):
+    ctx = make_ctx(command="revoke-role-sessions", execute=True)
+    revoke_role_sessions(ctx, role)
+    doc = iam.get_role_policy(RoleName=role, PolicyName=POLICY)["PolicyDocument"]
+    if isinstance(doc, str):
+        doc = json.loads(doc)
+    assert doc == deny_before_policy(FIXED_NOW)
+    assert "instance profile(s) web-app" in ctx.out.getvalue()
+    observed = next(r for r in read_log(log_path) if r["action"] == "iam:GetRole")
+    assert observed["before"]["instance_profiles"] == ["web-app"]
+
+    again = make_ctx(command="revoke-role-sessions", execute=True)
+    revoke_role_sessions(again, role)
+    assert again.done == 0
+
+
+def test_role_without_instance_profile_has_no_profile_hint(make_ctx, iam):
+    iam.create_role(RoleName="batch", AssumeRolePolicyDocument="{}")
+    ctx = make_ctx(command="revoke-role-sessions")
+    revoke_role_sessions(ctx, "batch")
+    assert "instance profile" not in ctx.out.getvalue()
+
+
+def test_missing_role(make_ctx, iam):
+    with pytest.raises(CloudIRError, match="not found"):
+        revoke_role_sessions(make_ctx(execute=True), "nope")
+
+
+def test_service_linked_role_refused(make_ctx, iam):
+    iam.create_role(
+        RoleName="AWSServiceRoleForThing",
+        Path="/aws-service-role/thing.amazonaws.com/",
+        AssumeRolePolicyDocument="{}",
+    )
+    with pytest.raises(CloudIRError, match="service-linked"):
+        revoke_role_sessions(make_ctx(execute=True), "AWSServiceRoleForThing")
