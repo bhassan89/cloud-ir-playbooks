@@ -21,6 +21,7 @@ from .ec2 import (
     isolate_instance,
     snapshot_volumes,
 )
+from .iam import revoke_iam_key, revoke_role_sessions
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_LOG_BROKEN = 0, 1, 2, 3
 
@@ -84,6 +85,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("instance_id")
     p.add_argument("--out", help="directory (default evidence/<incident>/<instance>)")
     _common(p, mutating=False)
+
+    p = sub.add_parser("revoke-iam-key", help="deactivate a key and revoke its sessions")
+    p.add_argument("access_key_id")
+    p.add_argument("--user", help="owning user, if it cannot be looked up")
+    p.add_argument("--refresh", action="store_true", help="move an existing cutoff to now")
+    p.add_argument(
+        "--cloudtrail-days",
+        type=int,
+        default=0,
+        metavar="N",
+        help="summarise CloudTrail events for the key over the last N days",
+    )
+    _common(p)
+
+    p = sub.add_parser("revoke-role-sessions", help="deny sessions of a role issued before now")
+    p.add_argument("role_name")
+    p.add_argument("--refresh", action="store_true", help="move an existing cutoff to now")
+    p.add_argument("--cloudtrail-days", type=int, default=0, metavar="N")
+    _common(p)
 
     p = sub.add_parser("log", help="inspect the action log")
     lsub = p.add_subparsers(dest="log_cmd", required=True)
@@ -186,6 +206,18 @@ def main(
             dest = args.out or str(Path("evidence") / args.incident / args.instance_id)
             capture_metadata(ctx, args.instance_id, dest)
             return EXIT_OK
+        elif args.cmd == "revoke-iam-key":
+            revoke_iam_key(
+                ctx,
+                args.access_key_id,
+                user=args.user,
+                refresh=args.refresh,
+                cloudtrail_days=args.cloudtrail_days,
+            )
+        elif args.cmd == "revoke-role-sessions":
+            revoke_role_sessions(
+                ctx, args.role_name, refresh=args.refresh, cloudtrail_days=args.cloudtrail_days
+            )
     except CloudIRError as exc:
         print(f"cloudir: {exc}", file=err)
         return EXIT_ERROR
