@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timedelta
 from typing import Any
 
 from botocore.exceptions import ClientError
@@ -46,6 +47,45 @@ def _ts(value: Any) -> str | None:
     return value.isoformat() if isinstance(value, datetime) else str(value)
 
 
+def _cloudtrail_hints(ctx: Context, key: str, value: str, days: int) -> None:
+    ct = ctx.client("cloudtrail")
+    start = ctx.now() - timedelta(days=days)
+    events: list[dict[str, Any]] = []
+    try:
+        pages = ct.get_paginator("lookup_events").paginate(
+            LookupAttributes=[{"AttributeKey": key, "AttributeValue": value}],
+            StartTime=start,
+            PaginationConfig={"MaxItems": 500},
+        )
+        for page in pages:
+            events.extend(page.get("Events", []))
+    except ClientError as exc:
+        ctx.say(f"  warning  cloudtrail lookup failed: {exc}")
+        return
+    calls: Counter[str] = Counter()
+    ips: Counter[str] = Counter()
+    for ev in events:
+        try:
+            detail = json.loads(ev.get("CloudTrailEvent") or "{}")
+        except json.JSONDecodeError:
+            detail = {}
+        source = detail.get("eventSource", ev.get("EventSource", "?")).split(".")[0]
+        calls[f"{source}:{ev.get('EventName', '?')}"] += 1
+        if detail.get("sourceIPAddress"):
+            ips[detail["sourceIPAddress"]] += 1
+    ctx.observe(
+        "cloudtrail:LookupEvents",
+        value,
+        {"days": days, "events": len(events), "calls": dict(calls), "source_ips": dict(ips)},
+        detail="management events only, last 90 days at most",
+    )
+    ctx.say(f"  hint     {len(events)} management event(s) for {value} in the last {days} day(s)")
+    for name, n in calls.most_common(10):
+        ctx.say(f"             {n:4d}  {name}")
+    for ip, n in ips.most_common(5):
+        ctx.say(f"             {n:4d}  from {ip}")
+
+
 def _put_deny(ctx: Context, kind: str, name: str, existing: list[str], refresh: bool) -> None:
     iam = ctx.client("iam")
     pname = policy_name(ctx.incident)
@@ -83,6 +123,7 @@ def revoke_iam_key(
     access_key_id: str,
     user: str | None = None,
     refresh: bool = False,
+    cloudtrail_days: int = 0,
 ) -> None:
     iam = ctx.client("iam")
     last = iam.get_access_key_last_used(AccessKeyId=access_key_id)
@@ -160,9 +201,13 @@ def revoke_iam_key(
         ctx.say(f"  hint     {user} has a console password; reset it if the user is compromised")
     except ClientError:
         pass
+    if cloudtrail_days:
+        _cloudtrail_hints(ctx, "AccessKeyId", access_key_id, cloudtrail_days)
 
 
-def revoke_role_sessions(ctx: Context, role_name: str, refresh: bool = False) -> None:
+def revoke_role_sessions(
+    ctx: Context, role_name: str, refresh: bool = False, cloudtrail_days: int = 0
+) -> None:
     iam = ctx.client("iam")
     try:
         role = iam.get_role(RoleName=role_name)["Role"]
@@ -205,3 +250,5 @@ def revoke_role_sessions(ctx: Context, role_name: str, refresh: bool = False) ->
         "  hint     whoever can still assume the role gets new sessions; review the trust "
         "policy in the log record"
     )
+    if cloudtrail_days:
+        _cloudtrail_hints(ctx, "ResourceName", role["Arn"], cloudtrail_days)

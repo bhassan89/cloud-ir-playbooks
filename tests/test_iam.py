@@ -1,7 +1,9 @@
 import json
 from datetime import UTC, datetime
 
+import boto3
 import pytest
+from botocore.stub import Stubber
 from conftest import FIXED_NOW, FIXTURES, read_log
 
 from cloudir.ec2 import CloudIRError
@@ -107,6 +109,59 @@ def test_no_hints_for_clean_user(make_ctx, leaked_key):
     out = ctx.out.getvalue()
     assert "another active key" not in out
     assert "console password" not in out
+
+
+def cloudtrail_stub(ctx, attr_key, attr_value):
+    client = boto3.client("cloudtrail", region_name="us-east-1")
+    stub = Stubber(client)
+    events = [
+        json.loads(line) for line in (FIXTURES / "cloudtrail-events.jsonl").read_text().splitlines()
+    ]
+    stub.add_response(
+        "lookup_events",
+        {
+            "Events": [
+                {
+                    "EventId": e["eventID"],
+                    "EventName": e["eventName"],
+                    "EventSource": e["eventSource"],
+                    "CloudTrailEvent": json.dumps(e),
+                }
+                for e in events
+            ]
+        },
+        {
+            "LookupAttributes": [{"AttributeKey": attr_key, "AttributeValue": attr_value}],
+            "StartTime": datetime(2026, 11, 24, 14, 30, tzinfo=UTC),
+        },
+    )
+    stub.activate()
+    ctx._clients["cloudtrail@"] = client
+    return stub
+
+
+def test_cloudtrail_hints(make_ctx, leaked_key, log_path):
+    ctx = make_ctx(command="revoke-iam-key")
+    stub = cloudtrail_stub(ctx, "AccessKeyId", leaked_key)
+    revoke_iam_key(ctx, leaked_key, cloudtrail_days=7)
+    stub.assert_no_pending_responses()
+    out = ctx.out.getvalue()
+    assert "4 management event(s)" in out
+    assert "2  iam:CreateAccessKey" in out
+    assert "from 203.0.113.50" in out
+    rec = next(r for r in read_log(log_path) if r["action"] == "cloudtrail:LookupEvents")
+    assert rec["before"]["source_ips"] == {"203.0.113.50": 3, "198.51.100.7": 1}
+
+
+def test_cloudtrail_error_is_a_warning(make_ctx, leaked_key):
+    ctx = make_ctx(command="revoke-iam-key")
+    client = boto3.client("cloudtrail", region_name="us-east-1")
+    stub = Stubber(client)
+    stub.add_client_error("lookup_events", "AccessDeniedException", "no")
+    stub.activate()
+    ctx._clients["cloudtrail@"] = client
+    revoke_iam_key(ctx, leaked_key, cloudtrail_days=7)
+    assert "cloudtrail lookup failed" in ctx.out.getvalue()
 
 
 @pytest.fixture
