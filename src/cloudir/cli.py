@@ -22,6 +22,7 @@ from .ec2 import (
     snapshot_volumes,
 )
 from .iam import revoke_iam_key, revoke_role_sessions
+from .restore import restore_instance
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_LOG_BROKEN = 0, 1, 2, 3
 
@@ -47,6 +48,10 @@ def _common(p: argparse.ArgumentParser, mutating: bool = True) -> None:
     )
     p.add_argument("--profile", help="AWS profile")
     p.add_argument("--region", help="AWS region")
+    p.add_argument(
+        "--expect-account",
+        help="refuse to run unless the credentials belong to this account id",
+    )
     if mutating:
         p.add_argument(
             "--execute",
@@ -103,6 +108,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("role_name")
     p.add_argument("--refresh", action="store_true", help="move an existing cutoff to now")
     p.add_argument("--cloudtrail-days", type=int, default=0, metavar="N")
+    _common(p)
+
+    p = sub.add_parser("restore", help="undo isolate-instance using the action log")
+    p.add_argument("instance_id")
+    p.add_argument("--keep-termination-protection", action="store_true")
+    p.add_argument("--reattach-asg", action="store_true")
+    p.add_argument(
+        "--force", action="store_true", help="restore groups even if they changed after isolation"
+    )
     _common(p)
 
     p = sub.add_parser("log", help="inspect the action log")
@@ -184,6 +198,13 @@ def main(
             {"arn": ident["Arn"], "account": ident["Account"], "region": session.region_name},
             detail=f"cloudir {__version__} {args.cmd}",
         )
+        if args.expect_account and ident["Account"] != args.expect_account:
+            print(
+                f"cloudir: credentials are for account {ident['Account']}, "
+                f"expected {args.expect_account}",
+                file=err,
+            )
+            return EXIT_ERROR
         ctx.say(f"[{ctx.mode}] {args.cmd} as {ident['Arn']} in {session.region_name}")
 
         if args.cmd == "isolate-instance":
@@ -217,6 +238,14 @@ def main(
         elif args.cmd == "revoke-role-sessions":
             revoke_role_sessions(
                 ctx, args.role_name, refresh=args.refresh, cloudtrail_days=args.cloudtrail_days
+            )
+        elif args.cmd == "restore":
+            restore_instance(
+                ctx,
+                args.instance_id,
+                keep_termination_protection=args.keep_termination_protection,
+                reattach_asg=args.reattach_asg,
+                force=args.force,
             )
     except CloudIRError as exc:
         print(f"cloudir: {exc}", file=err)
