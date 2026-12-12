@@ -70,6 +70,29 @@ def test_execute_then_restore(run, ec2, instance, log_path):
     assert f"ok: {len(recs)} record(s)" in out
 
 
+def test_expect_account_mismatch(run, ec2, instance):
+    before = groups_of(ec2, instance)
+    code, _, err = run(
+        "isolate-instance",
+        instance,
+        "--incident",
+        "IR-1",
+        "--execute",
+        "--expect-account",
+        "999999999999",
+    )
+    assert code == EXIT_ERROR
+    assert "expected 999999999999" in err
+    assert groups_of(ec2, instance) == before
+
+
+def test_expect_account_match(run, instance):
+    code, _, _ = run(
+        "isolate-instance", instance, "--incident", "IR-1", "--expect-account", "123456789012"
+    )
+    assert code == EXIT_OK
+
+
 def test_refuses_to_append_to_broken_log(run, instance, log_path):
     shutil.copy(FIXTURES / "actions-tampered.jsonl", log_path)
     code, _, err = run("isolate-instance", instance, "--incident", "IR-1")

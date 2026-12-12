@@ -48,6 +48,10 @@ def _common(p: argparse.ArgumentParser, mutating: bool = True) -> None:
     )
     p.add_argument("--profile", help="AWS profile")
     p.add_argument("--region", help="AWS region")
+    p.add_argument(
+        "--expect-account",
+        help="refuse to run unless the credentials belong to this account id",
+    )
     if mutating:
         p.add_argument(
             "--execute",
@@ -194,6 +198,13 @@ def main(
             {"arn": ident["Arn"], "account": ident["Account"], "region": session.region_name},
             detail=f"cloudir {__version__} {args.cmd}",
         )
+        if args.expect_account and ident["Account"] != args.expect_account:
+            print(
+                f"cloudir: credentials are for account {ident['Account']}, "
+                f"expected {args.expect_account}",
+                file=err,
+            )
+            return EXIT_ERROR
         ctx.say(f"[{ctx.mode}] {args.cmd} as {ident['Arn']} in {session.region_name}")
 
         if args.cmd == "isolate-instance":
