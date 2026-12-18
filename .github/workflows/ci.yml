@@ -8,11 +8,19 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       - run: pip install -e '.[dev]'
       - run: ruff check .
+      - run: ruff format --check .
       - run: pytest -q
+      - name: verify fixture action log
+        run: cloudir log verify --log tests/fixtures/actions-isolation.jsonl
+      - name: policy is valid json
+        run: python -m json.tool docs/iam-policy.json > /dev/null
